@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Astrorae: phone astrophotography planner</title>
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="icon-192.png">
+<style>
+:root{--bg:#f3f5fb;--card:#fff;--ink:#151a33;--mute:#555d7a;--acc:#4438b8;--on:#fff;color-scheme:light}
+@media(prefers-color-scheme:dark){:root{--bg:#0d1126;--card:#181e3b;--ink:#edf0ff;--mute:#a9b0d0;--acc:#f2c14e;--on:#151a33;color-scheme:dark}}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif}
+main{max-width:34rem;margin:auto;padding:1rem}
+h1{margin:.5rem 0}h2{font-size:1.15rem;margin-top:2rem}
+.t{background:var(--card);padding:.8rem 1rem;border-radius:10px;margin:.5rem 0}
+small,p{color:var(--mute)}a{color:var(--acc)}
+button,select,input{font:inherit;padding:.6rem;border-radius:8px;border:1px solid var(--mute);background:var(--card);color:var(--ink);max-width:100%;box-sizing:border-box}
+button{background:var(--acc);color:var(--on);border:0;font-weight:600}
+canvas{max-width:100%;margin-top:.5rem}
+</style>
+</head>
+<body>
+<main>
+<h1>Astrorae</h1>
+<p>What can you shoot with your phone tonight?</p>
+<p><label>Sky darkness<br><select id="sky">
+<option value="3">City: only a few stars</option>
+<option value="2">Suburb or town</option>
+<option value="1">Rural: Milky Way visible</option>
+</select></label><br><a href="https://www.lightpollutionmap.info" target="_blank" rel="noopener">Check your site on a light pollution map</a></p>
+<p><input id="lat" inputmode="decimal" placeholder="Latitude" size="10"> <input id="lon" inputmode="decimal" placeholder="Longitude" size="10"></p>
+<button id="gps">Use my location</button> <button id="go">Show targets</button>
+<div id="out" aria-live="polite"></div>
+<p><a href="https://stellarium-web.org" target="_blank" rel="noopener">Open a full sky map (Stellarium Web)</a></p>
+
+<h2>Combine your photos</h2>
+<p>Shoot many frames on a tripod, then select them here. Frames are not aligned, so stars will drift into trails over time.</p>
+<input type="file" id="files" accept="image/*" multiple>
+<p><select id="mode"><option value="avg">Reduce noise (short burst)</option><option value="max">Star trails (long series)</option></select> <button id="stack">Combine</button></p>
+<p id="msg" aria-live="polite"></p>
+<canvas id="cv" width="0" height="0"></canvas>
+<p><a id="save" download="astrorae.jpg" hidden>Save image</a></p>
+</main>
+<script>
+const $=id=>document.getElementById(id),R=Math.PI/180;
+const sin=a=>Math.sin(a*R),cos=a=>Math.cos(a*R);
+const days=t=>t/864e5+2440587.5-2451545;
+function equ(l,b){const e=23.439;return[
+ Math.atan2(sin(l)*cos(e)-Math.tan(b*R)*sin(e),cos(l))/R,
+ Math.asin(sin(b)*cos(e)+cos(b)*sin(e)*sin(l))/R]}
+function alt([ra,dec],d,lat,lon){
+ const h=280.46061837+360.98564736629*d+lon-ra;
+ return Math.asin(sin(lat)*sin(dec)+cos(lat)*cos(dec)*cos(h))/R}
+const sunL=d=>{const g=357.528+.9856003*d;return 280.46+.9856474*d+1.915*sin(g)+.02*sin(2*g)};
+const moon=d=>[218.316+13.176396*d+6.289*sin(134.963+13.064993*d),5.128*sin(93.272+13.22935*d)];
+// name, RA, Dec, brightest sky it suits (3 = city), tip
+const targets=[
+ ["Orion Nebula (M42)",83.82,-5.39,3,"2–5× lens if sharp, 2–10 s, many frames"],
+ ["Pleiades (M45)",56.75,24.12,3,"2–3× lens, 5–10 s, many frames"],
+ ["Andromeda Galaxy (M31)",10.68,41.27,2,"2–3× lens, 5–10 s, 50+ frames"],
+ ["Milky Way core",266.4,-29,1,"Main wide lens, 15–30 s, ISO 1600–3200"]];
+
+function show(){
+ const lat=parseFloat($("lat").value),lon=parseFloat($("lon").value),sky=+$("sky").value;
+ if(!(Math.abs(lat)<=90&&Math.abs(lon)<=180)){$("out").textContent="Enter a valid latitude and longitude, or use your location.";return}
+ const now=Date.now(),times=[];
+ for(let m=0;m<=1440;m+=15){
+  const t=now+m*6e4,d=days(t);
+  if(alt(equ(sunL(d),0),d,lat,lon)<-15)times.push(t);
+  else if(times.length)break;
+ }
+ if(!times.length){$("out").innerHTML='<div class="t">No dark sky here in the next 24 hours.</div>';return}
+ const fmt=t=>new Date(t).toLocaleTimeString([],{hour:"2-digit",minute:"2-digit"});
+ const d=days(times[times.length>>1]),[ml,mb]=moon(d);
+ const lit=Math.round((1-cos(mb)*cos(ml-sunL(d)))*50);
+ const up=times.some(t=>alt(equ(...moon(days(t))),days(t),lat,lon)>0);
+ let html=`<div class="t">Dark from ${fmt(times[0])} to ${fmt(times.at(-1))} (your phone’s time zone).<br>Moon ${lit}% lit, ${up?"above the horizon for some of it":"below the horizon"}.</div>`,n=0;
+ for(const [name,ra,dec,max,tip] of targets){
+  if(sky>max)continue;
+  let best=-90,when;
+  for(const t of times){const a=alt([ra,dec],days(t),lat,lon);if(a>best){best=a;when=t}}
+  if(best<20)continue;
+  n++;
+  html+=`<div class="t"><b>${name}</b><br>Highest at ${fmt(when)}, ${Math.round(best)}° up<br><small>${tip}</small></div>`;
+ }
+ if(!n)html+='<div class="t">None of the listed targets suit this sky tonight. Try a darker site.</div>';
+ if(up&&lit>50)html+='<p>Bright moonlight will wash out faint targets.</p>';
+ $("out").innerHTML=html+"<p>Weather is not checked. Look at the forecast before you go.</p>";
+}
+$("go").onclick=show;
+$("gps").onclick=()=>{
+ const fail=()=>$("out").textContent="Location unavailable. Type your latitude and longitude.";
+ if(!navigator.geolocation)return fail();
+ navigator.geolocation.getCurrentPosition(p=>{$("lat").value=p.coords.latitude.toFixed(3);$("lon").value=p.coords.longitude.toFixed(3);show()},fail);
+};
+$("stack").onclick=async()=>{
+ const f=[...$("files").files],max=$("mode").value==="max",cv=$("cv"),x=cv.getContext("2d",{willReadFrequently:true});
+ if(f.length<2){$("msg").textContent="Select at least 2 photos.";return}
+ $("stack").disabled=true;$("save").hidden=true;
+ try{
+  let acc,w,h;
+  for(let i=0;i<f.length;i++){
+   $("msg").textContent=`Processing ${i+1} of ${f.length}`;
+   const im=await createImageBitmap(f[i]);
+   if(!acc){const s=Math.min(1,2400/Math.max(im.width,im.height));w=cv.width=Math.round(im.width*s);h=cv.height=Math.round(im.height*s);acc=new Float32Array(w*h*4)}
+   x.drawImage(im,0,0,w,h);im.close();
+   const p=x.getImageData(0,0,w,h).data;
+   for(let j=0;j<p.length;j++)acc[j]=max?Math.max(acc[j],p[j]):acc[j]+p[j];
+   await new Promise(r=>setTimeout(r));
+  }
+  const out=x.createImageData(w,h);
+  for(let j=0;j<acc.length;j++)out.data[j]=max?acc[j]:acc[j]/f.length;
+  x.putImageData(out,0,0);
+  $("save").href=cv.toDataURL("image/jpeg",.95);$("save").hidden=false;
+  $("msg").textContent="Done.";
+ }catch(e){$("msg").textContent="Could not read a photo. Use JPG or PNG files of the same size."}
+ $("stack").disabled=false;
+};
+if("serviceWorker" in navigator&&location.protocol!=="file:")navigator.serviceWorker.register("sw.js");
+</script>
+</body>
+</html>
